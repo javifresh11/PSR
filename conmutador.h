@@ -5,6 +5,9 @@
 //  - La capacidad del enlace se pasa como parámetro a Add y Connect.
 //  - Cada puerto del conmutador tiene un búfer DropTail fijo (BUFER_PUERTO).
 
+#ifndef CONMUTADOR_H
+#define CONMUTADOR_H
+
 #include "ns3/node.h"
 #include "ns3/node-container.h"
 #include "ns3/net-device-container.h"
@@ -47,3 +50,5 @@ public:
   ObjectFactory m_deviceFactory; //!< Object factory
   Ptr<BridgeNetDevice> gestor;
 };
+
+#endif // CONMUTADOR_H

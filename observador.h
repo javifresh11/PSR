@@ -39,7 +39,7 @@ public:
   void     OctetosRecibidos    (Ptr<const Packet> paquete, const Address &origen);
 
   double   RetardoMedio        ();   // ms
-  double   Percentil95         ();   // ms
+  double   Retardo95           ();   // ms: retardo máximo del 95 % de los paquetes
   double   JitterMedio         ();   // ms
   double   Perdidas            ();   // %
   double   Goodput             ();   // Mbps

@@ -41,7 +41,7 @@ Observador::VigilarSumideroTcp (Ptr<Application> sumidero)
 }
 
 void
-Observador::PaqueteEnviado (Ptr<const Packet> paquete)
+Observador::PaqueteEnviado (Ptr<const Packet> /*paquete*/)
 {
   if (EnVentana (Simulator::Now ()))
     {
@@ -50,8 +50,8 @@ Observador::PaqueteEnviado (Ptr<const Packet> paquete)
 }
 
 void
-Observador::PaqueteRecibido (Ptr<const Packet> paquete, const Address &origen,
-                             const Address &destino, const SeqTsSizeHeader &cabecera)
+Observador::PaqueteRecibido (Ptr<const Packet> /*paquete*/, const Address &origen,
+                             const Address &/*destino*/, const SeqTsSizeHeader &cabecera)
 {
   // Se clasifica por instante de envío, igual que en PaqueteEnviado
   if (!EnVentana (cabecera.GetTs ()))
@@ -72,7 +72,7 @@ Observador::PaqueteRecibido (Ptr<const Packet> paquete, const Address &origen,
 }
 
 void
-Observador::OctetosRecibidos (Ptr<const Packet> paquete, const Address &origen)
+Observador::OctetosRecibidos (Ptr<const Packet> paquete, const Address &/*origen*/)
 {
   if (EnVentana (Simulator::Now ()))
     {
@@ -86,8 +86,10 @@ Observador::RetardoMedio ()
   return m_retardos.empty () ? 0 : m_retardo.Avg ();
 }
 
+// Retardo máximo del 95 % de los paquetes: se ordenan los retardos de menor
+// a mayor y se toma el que ocupa la posición del 95 % de la lista
 double
-Observador::Percentil95 ()
+Observador::Retardo95 ()
 {
   if (m_retardos.empty ())
     {
