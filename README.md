@@ -1,23 +1,18 @@
 # PSR
 
-ESTRUCTURA PEDIDA POR EL ENUNCIADO :
+ESTRUCTURA:
   fase3grupo01.zip
-  ├── fase3grupo01.pdf      <- la memoria compilada en Overleaf
-  └── fase3grupo01/         <- la carpeta de código de este zip, tal cual
-
-memoria/
-  memoria.tex                        -> sustituir el de Overleaf
-  diagrama.png, modelo_ns3.png       -> subir a Overleaf 
-  uml_clases.png, uml_secuencia.png, wireshark.png -> subir a Overleaf
+  ├── fase3grupo01.pdf      <- la memoria compilada
+  └── fase3grupo01/         <- la carpeta de código
  
 
 fase3grupo01/   (10 ficheros)
   fase3grupo01.cc         programa principal (main)
   escenario.h/.cc         función Escenario: monta la red y simula
-  conmutador.h/.cc        conmutador del profesor adaptado a full-dúplex
+  conmutador.h/.cc        conmutador adaptado a full-dúplex
   observador.h/.cc        métricas de cada clase de tráfico
   validador.h/.cc         pruebas de verificación y validación
-  punto.h                 clase Punto de la asignatura (intervalos de confianza)
+  punto.h                 clase Punto (intervalos de confianza)
 
 EN NS-3:
   copiar la carpeta a ns-3/scratch/fase3grupo01/  (borrar scratch/proyecto
