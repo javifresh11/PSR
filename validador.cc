@@ -17,6 +17,9 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+/* <cmath> para std::abs (valor absoluto en las tolerancias)
+ <iomanip> para formatear decimales (std::fixed, std::setprecision, std::setw)
+ <sstream> para construir cadenas de texto (std::ostringstream).*/
 
 using namespace ns3;
 
@@ -32,6 +35,7 @@ NS_LOG_COMPONENT_DEFINE ("Validador");
 #define UMBRAL_PERDIDAS      0.1      // % (1e-3)
 #define UMBRAL_JITTER_VOZ    50.0     // ms (Y.1541 clase 0)
 
+//FORMATEAR DOUBLE A 2 DECIMALES (Limpieza)
 static std::string
 Num (double valor, int decimales = 2)
 {
@@ -40,22 +44,36 @@ Num (double valor, int decimales = 2)
   return s.str ();
 }
 
+//EsUdp -> Comprueba si el mensaje va sobre UDP
 // Tamaño a nivel IP: voz 200 octetos, vídeo 1428; datos TCP 1500; ACK ~40-60
+
 static bool
 EsUdp (uint32_t tam)
 {
   return (tam >= 180 && tam < 400) || (tam >= 1420 && tam < 1470);
 }
 
+
+/* Validador::Validador
+Guarda la configuración base del escenario (m_referencia), garantiza que al menos se tome 1 muestra,
+guarda qué cola evaluar, si debe saltarse las pruebas unitarias (m_soloValidacion)
+e inicializa a 0 el contador de errores (m_fallos).
+*/
+
 Validador::Validador (Parametros referencia, uint32_t muestras,
                       std::string disciplina, bool soloValidacion)
 {
   m_referencia     = referencia;
-  m_muestras       = std::max (1u, muestras);
+  m_muestras       = std::max (1u, muestras); //minimo 1 muestra
   m_disciplina     = disciplina;
   m_soloValidacion = soloValidacion;
   m_fallos         = 0;
 }
+
+/* Validador::Comprueba
+Centraliza la impresión y el conteo de todas las pruebas. Si superada es false, 
+imprime [FALLO] e incrementa m_fallos.
+*/
 
 void
 Validador::Comprueba (std::string prueba, std::string esperado,
@@ -69,6 +87,13 @@ Validador::Comprueba (std::string prueba, std::string esperado,
     }
 }
 
+uint32_t totalNodos = NodeList::GetNNodes ();
+
+/* Validador::Ejecutar
+Lanza las pruebas de Verificación (V1, V2/V3, V7) salvo que se pida solo validar; 
+después lanza la Validación (que a su vez llama a PruebasReferencia para V4/V5/V6/V8), y 
+devuelve el número total de fallos al main
+*/
 uint32_t
 Validador::Ejecutar ()
 {
@@ -88,6 +113,10 @@ Validador::Ejecutar ()
 // ----------------------------------------------------------------------
 // Trazas de comprobación
 // ----------------------------------------------------------------------
+
+// Validador::PrepararTrazas
+//Pone todo a 0 antes de cada simulacion para no mezclar los datos de una ejecucion y otra.
+
 void
 Validador::PrepararTrazas (const Parametros &par, Ptr<Conmutador> conmutador,
                            Ptr<QueueDisc> colaRouter)
@@ -109,40 +138,58 @@ Validador::PrepararTrazas (const Parametros &par, Ptr<Conmutador> conmutador,
   m_tamColaRouter = tam.str ();
 
   // Fuentes y sumideros
+
+  //TIENE CONTEXTO, necesitamos saber exactamente qué fuente envió cada paquete de voz
   Config::Connect ("/NodeList/*/ApplicationList/*/$ns3::OnOffApplication/Tx",
                    MakeCallback (&Validador::PaqueteEnviado, this));
+
+  //Sumidero UDP con numero de secuencia y marca de tiempo para calcular el retardo
   Config::ConnectWithoutContext ("/NodeList/*/ApplicationList/*/$ns3::PacketSink/RxWithSeqTsSize",
                                  MakeCallback (&Validador::PaqueteRecibido, this));
+
+  //Sumidero normal (para TCP)
   Config::ConnectWithoutContext ("/NodeList/*/ApplicationList/*/$ns3::PacketSink/Rx",
                                  MakeCallback (&Validador::OctetosTcp, this));
+
   // Tiempo de permanencia en la cola del router
   colaRouter->TraceConnectWithoutContext ("SojournTime",
                                           MakeCallback (&Validador::Permanencia, this));
+
+  /* NodeList::GetNNodes () devuelve el número total de nodos que existen actualmente en
+  toda la topología de la simulación.
+
+  El bucle exterior recorre todos los nodos de la red uno por uno y el bucle interior
+  (nodo->GetNDevices ()) recorre todas las tarjetas de red (NetDevice) instaladas en cada nodo 
+  para conectarles las trazas de descarte de paquetes: */
+
   // Descartes en todas las colas de todos los nodos
-  for (uint32_t n = 0; n < NodeList::GetNNodes (); n++)
+  for (uint32_t indiceNodo = 0; indiceNodo < totalNodos; indiceNodo++)
     {
-      Ptr<Node> nodo = NodeList::GetNode (n);
-      Ptr<TrafficControlLayer> tc = nodo->GetObject<TrafficControlLayer> ();
-      for (uint32_t k = 0; k < nodo->GetNDevices (); k++)
+      Ptr<Node> nodoActual = NodeList::GetNode (indiceNodo);
+      Ptr<TrafficControlLayer> tcl = nodoActual->GetObject<TrafficControlLayer> ();
+      for (uint32_t indiceDisp = 0; indiceDisp < nodoActual->GetNDevices (); indiceDisp++)
         {
-          Ptr<NetDevice> disp = nodo->GetDevice (k);
+          Ptr<NetDevice> disp = nodoActual->GetDevice (indiceDisp);
           Ptr<Queue<Packet>> cola;
-          if (Ptr<SimpleNetDevice> s = DynamicCast<SimpleNetDevice> (disp))
+          // Comprobamos si el dispositivo es de red local (SimpleNetDevice) o punto a punto
+          if (Ptr<SimpleNetDevice> dispLocal = DynamicCast<SimpleNetDevice> (disp))
             {
-              cola = s->GetQueue ();
+              cola = dispLocal->GetQueue ();
             }
-          if (Ptr<PointToPointNetDevice> p = DynamicCast<PointToPointNetDevice> (disp))
+          if (Ptr<PointToPointNetDevice> dispP2P = DynamicCast<PointToPointNetDevice> (disp))
             {
-              cola = p->GetQueue ();
+              cola = dispP2P->GetQueue ();
             }
+            // Si el dispositivo tiene cola física, conectamos su traza de descarte
           if (cola)
             {
               cola->TraceConnectWithoutContext ("Drop",
                 MakeCallback (&Validador::DescarteDispositivo, this));
             }
-          if (tc)
+            // Si el nodo tiene capa de control de tráfico y una QueueDisc en este dispositivo
+          if (tcl)
             {
-              Ptr<QueueDisc> qd = tc->GetRootQueueDiscOnDevice (disp);
+              Ptr<QueueDisc> qd = tcl->GetRootQueueDiscOnDevice (disp);
               if (qd)
                 {
                   qd->TraceConnectWithoutContext ("DropBeforeEnqueue",
@@ -154,7 +201,11 @@ Validador::PrepararTrazas (const Parametros &par, Ptr<Conmutador> conmutador,
         }
     }
 }
+//Validador::PaqueteEnviado
 
+/* Incrementa el contador global de paquetes UDP generados. Si el paquete es de voz (TAM_VOIP)
+guarda el instante actual (Simulator::Now()) en el vector asociado a esa 
+fuente (m_envioVoz[contexto]) para analizar sus ráfagas en V1. */
 void
 Validador::PaqueteEnviado (std::string contexto, Ptr<const Packet> paquete)
 {
@@ -165,6 +216,17 @@ Validador::PaqueteEnviado (std::string contexto, Ptr<const Packet> paquete)
     }
 }
 
+// Validador::PaqueteRecibido
+
+/* Se ejecuta cada vez que llega un paquete UDP, extrae el puerto y la IP, si es 10.1.1.0 es
+para los vecinos (trafico bajada).
+
+Si es voz de bajada calcula el retardo restandole el timestamp  de emision (cabeceraTs) al
+t actual (ahora) y lo clasifica en su tramo.
+
+Si estamos dentro de la ventana estacionaria (enVentana), contabiliza los paquetes recibidos de voz
+de bajada y vídeo para calcular luego las tasas en V2 y V8 */
+
 void
 Validador::PaqueteRecibido (Ptr<const Packet> /*paquete*/, const Address &/*origen*/,
                             const Address &destino, const SeqTsSizeHeader &cabecera)
@@ -174,7 +236,7 @@ Validador::PaqueteRecibido (Ptr<const Packet> /*paquete*/, const Address &/*orig
   uint16_t puerto = InetSocketAddress::ConvertFrom (destino).GetPort ();
   Ipv4Address dir = InetSocketAddress::ConvertFrom (destino).GetIpv4 ();
   bool haciaVecino = Ipv4Mask ("255.255.255.0").IsMatch (dir, Ipv4Address ("10.1.1.0"));
-  bool enVentana = ahora >= m_inicio && ahora <= m_fin;
+  bool enVentana = ahora >= m_inicio && ahora <= m_fin; //dentro de ventana de medicion
 
   if (puerto == PUERTO_VOIP && haciaVecino)
     {
@@ -191,6 +253,12 @@ Validador::PaqueteRecibido (Ptr<const Packet> /*paquete*/, const Address &/*orig
     }
 }
 
+/* Validador::OctetosTcp
+// Filtra los paquetes recibidos en PacketSink cuya IP origen pertenece a 10.1.5.0/30
+// (el servidor remoto de descargas TCP) y suma sus bytes en el tramo de 5 s actual para medir el
+// goodput (rendimiento a nivel de aplicación) TCP a lo largo del tiempo.
+*/
+
 void
 Validador::OctetosTcp (Ptr<const Packet> paquete, const Address &origen)
 {
@@ -204,17 +272,26 @@ Validador::OctetosTcp (Ptr<const Packet> paquete, const Address &origen)
     }
 }
 
+/* Validador::DescarteDisp/Cola
+// Incrementan descartes UDP o TCP segun sea UDP o no.
+*/
 void
 Validador::DescarteDispositivo (Ptr<const Packet> paquete)
 {
   EsUdp (paquete->GetSize ()) ? m_descartesUdp++ : m_descartesTcp++;
 }
 
+// Mantenemos motivo para que no nos de fallo al compilar pero no lo utilizamos
 void
 Validador::DescarteCola (Ptr<const QueueDiscItem> item, const char */*motivo*/)
 {
   EsUdp (item->GetSize ()) ? m_descartesUdp++ : m_descartesTcp++;
 }
+
+/* Validador::Permanencia
+// registra el tiempo de espera en cola (SojournTime en ms) dentro de
+// m_permanencia si estamos en régimen estacionario.
+*/
 
 void
 Validador::Permanencia (Time tiempo)
@@ -229,77 +306,173 @@ Validador::Permanencia (Time tiempo)
 // Verificación
 // ----------------------------------------------------------------------
 
-// V1. Fuente de voz: un paquete cada 20 ms durante el habla, periodos de
+/* Validador::PruebaFuenteVoz
+// Verificación estadística del modelo de fuente de voz (VoIP): 
+// Un paquete cada 20 ms durante el habla, periodos de
 // habla y silencio exponenciales de media 1,0 y 1,35 s, actividad 42,5 %
+*/
+
 void
 Validador::PruebaFuenteVoz ()
 {
+  // 1. CONFIGURACIÓN DEL ESCENARIO AISLADO PARA VOZ
+  // Copiamos los parámetros base, pero dejamos solo 1 persona por vivienda (solo voz)
+  // y alargamos la simulación a 600 s (10 min) para tener suficientes ciclos habla/silencio.
+
   Parametros par = m_referencia;
-  par.personas = 1;              // solo llamadas: 10 en cada sentido
-  par.tSim     = Seconds (600);
+  par.personas = 1;               // 10 viviendas x 1 persona = 10 llamadas (20 fuentes: subida y bajada)
+  par.tSim     = Seconds (600);   // 10 minutos para que converjan las medias exponenciales
+
   NS_LOG_INFO ("-- V1. Fuente de voz (P = 1, 600 s, 20 fuentes)");
+
+  // Ejecutamos la simulación. Al arrancar, Escenario() llama a PrepararTrazas(),
+  // que irá rellenando el mapa m_envioVoz con los instantes de envío de cada fuente.
+
   Escenario (par, this);
 
-  uint64_t paquetes = 0, intervalos = 0, de20ms = 0, nHabla = 0, nSilencio = 0;
-  double habla = 0, silencio = 0, activo = 0;
-  for (auto &fuente : m_envioVoz)
+  // 2. CONSTANTES DEL MODELO TELEFÓNICO (BRADY)
+  const double PERIODO_PAQUETE_VOZ = 0.020;   // Cada paquete transporta 20 ms (0,020 s) de audio
+  const double UMBRAL_FIN_RAFAGA   = 0.0205;  // Si el siguiente paquete tarda > 20,5 ms, hubo silencio
+  const double TOLERANCIA_20MS     = 1e-5;    // Margen por redondeo en coma flotante (0,01 ms)
+
+  // 3. ACUMULADORES ESTADÍSTICOS GLOBALES (SUMANDO LAS 20 FUENTES)
+  uint64_t totalPaquetesVoz           = 0;
+  uint64_t totalIntervalosIntraRafaga = 0;
+  uint64_t intervalosExactosDe20ms    = 0;
+  uint64_t numPeriodosHabla           = 0;
+  uint64_t numPeriodosSilencio        = 0;
+
+  double sumaDuracionHabla            = 0.0;
+  double sumaDuracionSilencio         = 0.0;
+  double tiempoTotalObservado         = 0.0;
+
+  // 4. ANÁLISIS DE LAS TRAZAS DE ENVÍO DE CADA FUENTE
+  
+  // m_envioVoz es un mapa: clave = ruta de la aplicación, valor = vector de tiempos (s)
+  for (const auto &parFuente : m_envioVoz)
     {
-      std::vector<double> &t = fuente.second;
-      paquetes += t.size ();
-      if (t.size () < 2)
+      const std::vector<double> &instantesEnvio = parFuente.second;
+      totalPaquetesVoz += instantesEnvio.size ();
+
+      // Si una fuente envió menos de 2 paquetes, no podemos calcular intervalos entre ellos
+      if (instantesEnvio.size () < 2)
         {
           continue;
         }
-      activo += t.back () - t.front ();
-      double inicioHabla = t[0];
-      for (size_t i = 1; i < t.size (); i++)
+
+      // Tiempo total transcurrido desde el primer paquete hasta el último de esta fuente
+      double primerPaquete = instantesEnvio.front ();
+      double ultimoPaquete = instantesEnvio.back ();
+      tiempoTotalObservado += (ultimoPaquete - primerPaquete);
+
+      // El primer paquete enviado marca el inicio de la primera ráfaga de habla
+      double inicioRafagaActual = instantesEnvio[0];
+
+      // Recorremos los paquetes consecutivos para distinguir ráfagas de habla y pausas de silencio
+      for (size_t idx = 1; idx < instantesEnvio.size (); idx++)
         {
-          double dt = t[i] - t[i - 1];
-          if (dt < 0.0205)       // dentro de un periodo de habla
+          double tiempoAnterior = instantesEnvio[idx - 1];
+          double tiempoActual   = instantesEnvio[idx];
+          double diferencia     = tiempoActual - tiempoAnterior;
+
+          if (diferencia < UMBRAL_FIN_RAFAGA)
             {
-              intervalos++;
-              if (std::abs (dt - 0.020) < 1e-5)
+              // CASO A: Seguimos dentro de la misma ráfaga de habla
+              totalIntervalosIntraRafaga++;
+
+              double errorRespectoA20ms = std::abs (diferencia - PERIODO_PAQUETE_VOZ);
+              if (errorRespectoA20ms < TOLERANCIA_20MS)
                 {
-                  de20ms++;
+                  intervalosExactosDe20ms++;
                 }
             }
-          else                   // termina un periodo de habla
+          else
             {
-              habla += t[i - 1] - inicioHabla + 0.020;
-              nHabla++;
-              silencio += dt - 0.020;
-              nSilencio++;
-              inicioHabla = t[i];
+              // CASO B: Hubo una pausa > 20,5 ms -> Terminó la ráfaga anterior y empezó otra
+              // La ráfaga duró desde su primer paquete hasta el último + 20 ms del audio del último paquete
+              double duracionEstaRafaga = (tiempoAnterior - inicioRafagaActual) + PERIODO_PAQUETE_VOZ;
+              sumaDuracionHabla += duracionEstaRafaga;
+              numPeriodosHabla++;
+
+              // El silencio real es el hueco entre paquetes menos los 20 ms que duró el último paquete
+              double duracionEsteSilencio = diferencia - PERIODO_PAQUETE_VOZ;
+              sumaDuracionSilencio += duracionEsteSilencio;
+              numPeriodosSilencio++;
+
+              // Actualizamos el inicio de la nueva ráfaga de habla
+              inicioRafagaActual = tiempoActual;
             }
         }
     }
-  double mediaHabla    = nHabla ? habla / nHabla : 0;
-  double mediaSilencio = nSilencio ? silencio / nSilencio : 0;
-  double actividad     = activo > 0 ? 100.0 * paquetes * 0.020 / activo : 0;
 
-  Comprueba ("V1 intervalo entre paquetes de voz", "20 ms en todos",
-             std::to_string (de20ms) + " de " + std::to_string (intervalos),
-             intervalos > 0 && de20ms == intervalos);
-  // Los periodos de habla se completan hasta el último paquete de 20 ms:
-  // se admite una desviación del 10 %
-  Comprueba ("V1 duración media del habla", "1,0 s (+/- 10 %)",
-             Num (mediaHabla, 3) + " s", std::abs (mediaHabla - 1.0) < 0.10);
-  Comprueba ("V1 duración media del silencio", "1,35 s (+/- 10 %)",
-             Num (mediaSilencio, 3) + " s", std::abs (mediaSilencio - 1.35) < 0.135);
-  Comprueba ("V1 actividad de la voz", "42,5 % (+/- 2 puntos)",
-             Num (actividad, 1) + " %", std::abs (actividad - 42.5) < 2.0);
+  // 5. CÁLCULO DE LAS MEDIAS FINALES (EVITANDO DIVISIONES POR CERO)
+  double mediaHabla = 0.0;
+  if (numPeriodosHabla > 0)
+
+    {
+      mediaHabla = sumaDuracionHabla / numPeriodosHabla;
+    }
+
+  double mediaSilencio = 0.0;
+  if (numPeriodosSilencio > 0)
+    {
+      mediaSilencio = sumaDuracionSilencio / numPeriodosSilencio;
+    }
+
+  double porcentajeActividad = 0.0;
+  if (tiempoTotalObservado > 0.0)
+    {
+      double tiempoTotalHablando = totalPaquetesVoz * PERIODO_PAQUETE_VOZ;
+      porcentajeActividad = 100.0 * (tiempoTotalHablando / tiempoTotalObservado);
+    }
+
+  // 6. COMPROBACIONES DE VERIFICACIÓN (CRITERIOS DE LA MEMORIA)
+
+  // Comprobación 1: Dentro de una ráfaga, el 100 % de los intervalos deben ser de 20 ms
+  bool intervalosCorrectos = (totalIntervalosIntraRafaga > 0)
+                             && (intervalosExactosDe20ms == totalIntervalosIntraRafaga);
+  Comprueba ("V1 intervalo entre paquetes de voz",
+             "20 ms en todos",
+             std::to_string (intervalosExactosDe20ms) + " de " + std::to_string (totalIntervalosIntraRafaga),
+             intervalosCorrectos);
+
+  // Comprobación 2: Duración media del periodo de habla = 1,0 s (+/- 10 %, es decir, margen 0,10 s)
+  // Se admite un 10 % porque OnOffApplication completa siempre el último paquete de 20 ms antes de parar
+  bool hablaCorrecta = std::abs (mediaHabla - 1.0) < 0.10;
+  Comprueba ("V1 duración media del habla",
+             "1,0 s (+/- 10 %)",
+             Num (mediaHabla, 3) + " s",
+             hablaCorrecta);
+
+  // Comprobación 3: Duración media del periodo de silencio = 1,35 s (+/- 10 %, margen 0,135 s)
+  bool silencioCorrecto = std::abs (mediaSilencio - 1.35) < 0.135;
+  Comprueba ("V1 duración media del silencio",
+             "1,35 s (+/- 10 %)",
+             Num (mediaSilencio, 3) + " s",
+             silencioCorrecto);
+
+  // Comprobación 4: Factor de actividad = 1,0 / (1,0 + 1,35) = 42,5 % (+/- 2 puntos porcentuales)
+  bool actividadCorrecta = std::abs (porcentajeActividad - 42.5) < 2.0;
+  Comprueba ("V1 actividad de la voz",
+             "42,5 % (+/- 2 puntos)",
+             Num (porcentajeActividad, 1) + " %",
+             actividadCorrecta);
 }
 
 // V2 y V3. Sin descargas no hay congestión: el retardo es el de los enlaces
 // y el vídeo llega a su tasa nominal, sin pérdidas
+
 void
 Validador::PruebaSinCongestion ()
 {
   Parametros par = m_referencia;
-  par.personas = 2;              // voz y vídeo, sin descargas
+  par.personas = 2;              // voz y vídeo, sin descargas, con 3 habría descargas TCP
   NS_LOG_INFO ("-- V2/V3. Sin congestión (P = 2, sin descargas)");
   Resultado res = Escenario (par, this);
 
+  /* V2: Divide el total de paquetes de vídeo recibidos entre el número de flujos (res.videos)
+  // y el tiempo de medición (ventana), comprobando que coincide con la tasa teórica
+  // [TasaVídeo (bps) / TamañoPaquete (bits) ]. */
   double ventana = (par.tSim - par.tCalent).GetSeconds ();
   double paqPorSegundo = m_paquetesVideo / (res.videos * ventana);
   double esperadoVideo = par.tasaVideo.GetBitRate () / (TAM_VIDEO * 8.0);
@@ -307,6 +480,9 @@ Validador::PruebaSinCongestion ()
              Num (paqPorSegundo, 1) + " paquetes/s",
              std::abs (paqPorSegundo - esperadoVideo) < 0.005 * esperadoVideo);
 
+
+  // V3: Calcula el retardo físico mínimo teórico cuando no hay colas    
+         
   // Retardo: 30 ms + transmisión en los dos enlaces de 1 Gbps y en el de
   // 100 Gbps + propagación de los dos cables de 1 us
   double acceso = DataRate (TASA_ACCESO).GetBitRate ();
