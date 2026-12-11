@@ -482,9 +482,12 @@ Validador::PruebaSinCongestion ()
 
 
   // V3: Calcula el retardo físico mínimo teórico cuando no hay colas    
-         
+
   // Retardo: 30 ms + transmisión en los dos enlaces de 1 Gbps y en el de
   // 100 Gbps + propagación de los dos cables de 1 us
+  // 2 * (bits/acceso) por atravesar 2 enlaces de acceso de 1Gbps (
+  // vivienda <-> Conumtador y Router <-> Troncal)
+  // 1 * (bits / inet) por atravesar el enlace troncal de 100 Gbps
   double acceso = DataRate (TASA_ACCESO).GetBitRate ();
   double inet   = DataRate (TASA_INTERNET).GetBitRate ();
   double vozIp = 200 * 8, videoIp = 1428 * 8;
@@ -496,6 +499,7 @@ Validador::PruebaSinCongestion ()
              std::abs (res.vozSubida.retardoMedio - esperadoVoz) < 0.001
              && res.vozBajada.retardoMedio >= esperadoVoz - 0.001
              && res.vozBajada.retardoMedio - esperadoVoz < 0.01);
+
   // En la bajada, los paquetes que coinciden en el router esperan a que se
   // transmita el anterior: se admite hasta 0,01 ms por encima
   Comprueba ("V3 retardo del vídeo sin congestión", Num (esperadoVideoRet, 4) + " ms (+0,01 ms)",
@@ -506,6 +510,7 @@ Validador::PruebaSinCongestion ()
              Num (res.vozBajada.perdidas + res.vozSubida.perdidas + res.video.perdidas, 3) + " %",
              res.vozBajada.perdidas == 0 && res.vozSubida.perdidas == 0 && res.video.perdidas == 0);
 }
+
 
 // V7. Enlaces full-dúplex: dos equipos conectados al conmutador transmiten
 // a la vez, uno hacia el otro, 900 Mb/s cada uno
@@ -518,6 +523,14 @@ static void RecibeDuplex1 (Ptr<const Packet> p, const Address &/*a*/)
 {
   if (Simulator::Now () >= Seconds (1)) g_recibidoDuplex[1] += p->GetSize ();
 }
+
+/* Validador::PruebaFullDuplex
+// Qué hace: Crea un escenario de prueba aislado con solo 2 ordenadores unidos por la clase
+// Conmutador a 1 Gbps. Rellena la caché ARP de antemano (PopulateNeighborCache) para no perder paquetes
+// durante la resolución ARP inicial, y pone a ambos equipos a enviarse 900 Mbps UDP el uno al otro
+// simultáneamente.
+// Qué verifica (V7): Que ambos reciben 900 Mbps (ab y ba), demostrando que el conmutador opera en modo full-duplex real (capacidad agregada de 1800 Mbps sin colisiones CSMA).
+*/
 
 void
 Validador::PruebaFullDuplex ()
@@ -557,7 +570,27 @@ Validador::PruebaFullDuplex ()
              std::abs (ab - 900) < 9 && std::abs (ba - 900) < 9);
 }
 
+
+/* Validador::PruebasReferencia
 // V4, V5, V6 y V8: sobre el escenario de referencia con FIFO
+
+// V4 (Dimensionamiento de búfer): Comprueba que el tamaño de la cola en paquetes (m_tamColaRouter) 
+// coincide con buferMs * capacidad / tamañoPaquete (res.tamCola), y que el tiempo máximo 
+// de espera medido (m_permanencia.Max()) nunca supera los buferMs configurados.
+
+// V5 (Conservación de paquetes): Verifica que m_enviadosUdp == m_recibidosUdp + m_descartesUdp 
+// (no se crean ni desaparecen paquetes por errores de código).
+
+// V6 (Nivel 2 del conmutador): Verifica que !m_conmutadorConIp (no tiene capa IP) y 
+// que tiene conectados exactamente (2 + NUM_VIVIENDAS * par.personas) dispositivos 
+// (el puente interno, el router y todos los usuarios).
+
+// V8 (Eficiencia TCP): Calcula cuánto ancho de banda dejan libre el vídeo (videoIp) y la voz (vozIp) 
+// en el enlace compartido (capacidadSR), lo multiplica por la eficiencia de cabecera TCP 
+// (1460 bytes de datos / 1500 bytes de paquete IP) y comprueba que el goodput TCP obtenido 
+// (res.goodput) aprovecha el 100% de esa capacidad sobrante.
+*/
+
 void
 Validador::PruebasReferencia (const Resultado &res)
 {
@@ -596,6 +629,12 @@ Validador::PruebasReferencia (const Resultado &res)
 // ----------------------------------------------------------------------
 // Validación: escenario de referencia con las tres disciplinas
 // ----------------------------------------------------------------------
+
+/* Validador::Validacion
+// Decide si debe validar las 3 disciplinas de cola de la memoria 
+// o solo la que se haya pasado por línea de comandos.
+*/
+
 void
 Validador::Validacion ()
 {
@@ -619,6 +658,9 @@ Validador::Validacion ()
       Punto goodput;
       Punto permMedia, permMax;
 
+      /* Repite la simulación completa m_muestras veces
+      // y va guardando cada métrica en objetos Punto.
+      */
       for (uint32_t m = 0; m < m_muestras; m++)
         {
           NS_LOG_INFO ("-- Validación: " << cola << ", muestra " << m + 1 << " de " << m_muestras);
@@ -635,6 +677,9 @@ Validador::Validacion ()
           permMedia.Update (m_permanencia.Avg ());
           permMax.Update (m_permanencia.Max ());
 
+          /* En todas las muestras promedia el retardo de voz y el goodput TCP por tramos de 5 s 
+          // para imprimir al final la evolución del periodo transitorio.
+          */
           if (cola == "ns3::FifoQueueDisc")
             {
               // La primera muestra con FIFO sirve también para la verificación
@@ -653,8 +698,11 @@ Validador::Validacion ()
             }
         }
 
-      // Media de las muestras y, si hay más de una, intervalo de confianza
-      // al 95 % con la t de Student (clase Punto de la asignatura)
+      /* Función lambda local que formatea cada resultado mostrando la media (p.Valor()) y 
+      si hay más de una muestra, el intervalo de confianza al 95% calculado con la 
+      distribución t de Student.
+      */
+
       auto Valor = [this] (Punto &p, int dec) {
         std::string s = Num (p.Valor (), dec);
         if (m_muestras > 1)
@@ -663,6 +711,7 @@ Validador::Validacion ()
           }
         return s;
       };
+
       NS_LOG_INFO ("   " << cola << " (" << m_muestras << " muestras):");
       NS_LOG_INFO ("     retardo máx. 95 % voz bajada: " << Valor (d95Voz, 2) << " ms");
       NS_LOG_INFO ("     pérdidas voz bajada:         " << Valor (perdVoz, 4) << " %");
@@ -676,6 +725,7 @@ Validador::Validacion ()
                    << " ms, máxima " << Valor (permMax, 2) << " ms");
 
       // Criterios de la memoria, sobre la media de las muestras
+
       bool cumple = d95Voz.Valor () <= UMBRAL_RETARDO_VOZ
                     && perdVoz.Valor () <= UMBRAL_PERDIDAS
                     && jitVoz.Valor () <= UMBRAL_JITTER_VOZ
@@ -688,6 +738,15 @@ Validador::Validacion ()
       NS_LOG_INFO ("     cumple los criterios:        " << (cumple ? "sí" : "no"));
 
       // Comportamiento esperado de cada disciplina en la hora punta
+      /* FIFO: Valida que NO cumple QoS porque las descargas TCP llenan el búfer
+      // y disparan el retardo de la voz por encima de 100 ms (bufferbloat).
+      //
+      // pfifo_fast: Valida que SÍ cumple QoS porque clasifica la voz en la banda de máxima prioridad
+      //  (banda 0), manteniendo su retardo cerca de los 30 ms teóricos.
+      // FQ-CoDel: Valida que SÍ cumple QoS y además mantiene el retardo medio en la cola del router
+      //  por debajo de 5.0 ms (el parámetro Target por defecto de CoDel).
+      */
+      
       if (cola == "ns3::FifoQueueDisc")
         {
           Comprueba ("Validación FIFO: reproduce el problema",
@@ -711,6 +770,10 @@ Validador::Validacion ()
         }
     }
 
+  /* Tabla cronológica en bloques de 5s ostrando cómo el retardo de la voz va subiendo a medida 
+  // que las conexiones TCP abren su ventana de congestión y llenan la cola FIFO
+  //  justificando visualmente el tiempo de calentamiento
+  */
   if (!retardoTramo.empty ())
     {
       NS_LOG_INFO ("   Transitorio (FIFO, media de " << m_muestras << " muestras):");
